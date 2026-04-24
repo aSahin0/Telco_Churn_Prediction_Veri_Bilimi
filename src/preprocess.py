@@ -1,14 +1,15 @@
 import pandas as pd
 import numpy as np
-from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline as SkPipeline
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
 import joblib
 import os
 
 
-# Lokasyon sütunlarının modele katkısı yok, müşteri ID'si zaten anlamsız
-# Churn Score / CLTV / Churn Reason → bunlar zaten churn oldu mu olduktan sonra
-# oluşturulan bilgiler, prediction anında elimizde olmaz — data leakage olur
+# Modele katkısı olmayan ya da leakage riski taşıyan sütunlar
 DROP_COLS = [
     "CustomerID", "Count", "Country", "State", "City",
     "Zip Code", "Lat Long", "Latitude", "Longitude",
@@ -17,91 +18,95 @@ DROP_COLS = [
 
 TARGET = "Churn Value"
 
+# Evet/Hayır → 1/0 dönüşümü yapılacak sütunlar
+BINARY_MAP  = {"Yes": 1, "No": 0, "Male": 1, "Female": 0}
+BINARY_COLS = [
+    "Gender", "Senior Citizen", "Partner", "Dependents",
+    "Phone Service", "Paperless Billing",
+]
+
+# Birden fazla kategorisi olan — OHE uygulanacak
+OHE_COLS = [
+    "Multiple Lines", "Internet Service",
+    "Online Security", "Online Backup", "Device Protection", "Tech Support",
+    "Streaming TV", "Streaming Movies",
+    "Contract", "Payment Method",
+]
+
+NUM_COLS = ["Tenure Months", "Monthly Charges", "Total Charges"]
+
 
 def load_data(path: str) -> pd.DataFrame:
-    df = pd.read_excel(path)
-    return df
+    return pd.read_excel(path)
 
 
 def clean(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
 
-    # Total Charges object geliyor, bazı satırlarda " " (boşluk) var
-    # pd.to_numeric ile coerce yapınca NaN oluyor, onları median ile kapatıyoruz
-    # 11 satır civarında — çok az, mean de olurdu ama median daha güvenli
+    # Total Charges string olarak geliyor, bazı satırlarda boşluk var
     df["Total Charges"] = pd.to_numeric(df["Total Charges"], errors="coerce")
-    tc_median = df["Total Charges"].median()
-    df["Total Charges"].fillna(tc_median, inplace=True)
+    df["Total Charges"].fillna(df["Total Charges"].median(), inplace=True)
 
-    cols_to_drop = [c for c in DROP_COLS if c in df.columns]
-    df.drop(columns=cols_to_drop, inplace=True)
-
+    drop = [c for c in DROP_COLS if c in df.columns]
+    df.drop(columns=drop, inplace=True)
     return df
 
 
-def encode_features(df: pd.DataFrame, fit=True, encoders=None):
+def encode_binary(df: pd.DataFrame) -> pd.DataFrame:
+    """Yes/No ve Gender sütunlarını 0/1'e çevirir."""
     df = df.copy()
-
-    cat_cols = df.select_dtypes(include=["object"]).columns.tolist()
-    # hedef sütun buraya girmemeli
-    if TARGET in cat_cols:
-        cat_cols.remove(TARGET)
-
-    if encoders is None:
-        encoders = {}
-
-    for col in cat_cols:
-        if fit:
-            le = LabelEncoder()
-            df[col] = le.fit_transform(df[col].astype(str))
-            encoders[col] = le
-        else:
-            le = encoders[col]
-            # TODO: unseen label durumu için daha iyi bir strateji düşünülebilir
-            df[col] = le.transform(df[col].astype(str))
-
-    return df, encoders
+    for col in BINARY_COLS:
+        if col in df.columns:
+            df[col] = df[col].map(BINARY_MAP).fillna(0).astype(int)
+    return df
 
 
-def scale_features(X_train, X_test, scaler=None):
-    num_cols = X_train.select_dtypes(include=["float64", "int64"]).columns.tolist()
+def build_preprocessor() -> ColumnTransformer:
+    """
+    Sayısal → median impute + StandardScaler
+    Binary  → passthrough (zaten 0/1, impute güvenliği için median)
+    Kategorik → OneHotEncoder drop_first (dummy trap önlemi)
+    """
+    num_pipe = SkPipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler",  StandardScaler()),
+    ])
+    bin_pipe = SkPipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+    ])
+    return ColumnTransformer(
+        transformers=[
+            ("num", num_pipe, NUM_COLS),
+            ("bin", bin_pipe, BINARY_COLS),
+            ("ohe", OneHotEncoder(drop="first", sparse_output=False,
+                                  handle_unknown="ignore"), OHE_COLS),
+        ],
+        remainder="drop",
+    )
 
-    if scaler is None:
-        scaler = StandardScaler()
-        X_train[num_cols] = scaler.fit_transform(X_train[num_cols])
-    else:
-        X_train[num_cols] = scaler.transform(X_train[num_cols])
 
-    X_test[num_cols] = scaler.transform(X_test[num_cols])
-    return X_train, X_test, scaler
-
-
-def prepare_data(path: str, save_artifacts=True, artifacts_dir="models"):
+def prepare_data(path: str, artifacts_dir: str = "models"):
     df = load_data(path)
     df = clean(df)
-    df, encoders = encode_features(df, fit=True)
+    df = encode_binary(df)
 
     X = df.drop(columns=[TARGET])
     y = df[TARGET]
 
-    # stratify önemli — %26 churn var, rastgele bölünce dağılım bozulabilir
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=42, stratify=y
     )
 
-    X_train, X_test, scaler = scale_features(X_train.copy(), X_test.copy())
-
-    if save_artifacts:
-        os.makedirs(artifacts_dir, exist_ok=True)
-        joblib.dump(encoders, os.path.join(artifacts_dir, "encoders.pkl"))
-        joblib.dump(scaler, os.path.join(artifacts_dir, "scaler.pkl"))
-        print(f"  preprocessing artifact'ları kaydedildi ({artifacts_dir}/)")
-
-    return X_train, X_test, y_train, y_test, encoders, scaler
+    os.makedirs(artifacts_dir, exist_ok=True)
+    return X_train, X_test, y_train, y_test
 
 
-def preprocess_single(raw: dict, encoders: dict, scaler, feature_cols: list) -> pd.DataFrame:
-    """API'den gelen tek satır input için aynı pipeline'ı uygular."""
+def preprocess_single(raw: dict) -> pd.DataFrame:
+    """
+    API'den gelen ham dict → pipeline'a girebilecek temiz DataFrame.
+    Pipeline zaten OHE ve scaling'i uygular, burada sadece
+    temizlik ve binary encoding yapılır.
+    """
     df = pd.DataFrame([raw])
 
     df["Total Charges"] = pd.to_numeric(
@@ -109,23 +114,17 @@ def preprocess_single(raw: dict, encoders: dict, scaler, feature_cols: list) -> 
         errors="coerce"
     ).fillna(0)
 
-    for col, le in encoders.items():
-        if col not in df.columns:
-            continue
-        try:
-            df[col] = le.transform(df[col].astype(str))
-        except ValueError:
-            # eğitim setinde görülmeyen değer gelirse ilk sınıfla doldur
-            df[col] = le.transform([le.classes_[0]])[0]
+    df = encode_binary(df)
 
-    for col in feature_cols:
+    # eğer bazı sütunlar yoksa varsayılanla doldur
+    for col in OHE_COLS:
+        if col not in df.columns:
+            df[col] = "No"
+    for col in NUM_COLS:
+        if col not in df.columns:
+            df[col] = 0
+    for col in BINARY_COLS:
         if col not in df.columns:
             df[col] = 0
 
-    df = df[feature_cols]
-
-    num_cols = df.select_dtypes(include=["float64", "int64", "float32"]).columns.tolist()
-    df[num_cols] = scaler.transform(df[num_cols])
-
-    # numpy değil DataFrame döndür — model feature isimlerini tanımlı tutmak için
     return df

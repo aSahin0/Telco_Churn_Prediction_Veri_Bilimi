@@ -14,8 +14,6 @@ services:
     image: churn-api:latest
     ports:
       - "8080:8000"       # host 8080 → container 8000  (8000 başka projede olabilir)
-    volumes:
-      - churn-models:/app/models   # modeller persist olsun
     environment:
       - MODELS_DIR=models
     networks:
@@ -27,10 +25,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
-
-volumes:
-  churn-models:
-    name: telco-churn-models    # sayzek volume'larıyla çakışmaz
 
 networks:
   churn-net:

@@ -20,7 +20,7 @@ app = FastAPI(
         "Telco müşteri verisi alır, müşterinin yakın vadede "
         "hizmeti bırakıp bırakmayacağını tahmin eder."
     ),
-    version="1.0.0",
+    version="2.0.0",
 )
 
 app.add_middleware(
@@ -30,59 +30,53 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_model = None
-_encoders = None
-_scaler = None
-_feature_cols = None
+_pipeline   = None
 _comparison = None
 
 
 def _load():
-    global _model, _encoders, _scaler, _feature_cols, _comparison
-    _model        = joblib.load(os.path.join(MODELS_DIR, "best_model.pkl"))
-    _encoders     = joblib.load(os.path.join(MODELS_DIR, "encoders.pkl"))
-    _scaler       = joblib.load(os.path.join(MODELS_DIR, "scaler.pkl"))
-    _feature_cols = joblib.load(os.path.join(MODELS_DIR, "feature_cols.pkl"))
-    _comparison   = joblib.load(os.path.join(MODELS_DIR, "comparison.pkl"))
+    global _pipeline, _comparison
+    _pipeline   = joblib.load(os.path.join(MODELS_DIR, "pipeline.pkl"))
+    _comparison = joblib.load(os.path.join(MODELS_DIR, "comparison.pkl"))
 
 
 @app.on_event("startup")
 def startup():
     try:
         _load()
-        print("Model yüklendi, servis hazır.")
+        clf_name = type(_pipeline.named_steps["classifier"]).__name__
+        print(f"Pipeline yüklendi ({clf_name}), servis hazır.")
     except FileNotFoundError as e:
         print(f"UYARI: model dosyası bulunamadı — {e}")
         print("  -> önce 'python src/train.py' çalıştırın")
 
-    # frontend klasörü varsa statik dosya olarak sun
     if os.path.isdir(FRONTEND_DIR):
         app.mount("/ui", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
-        print(f"Arayüz: http://localhost:8000/ui")
+        print("Arayüz: http://localhost:8000/ui")
 
 
-# ---- input / output modelleri ----
+# ── şemalar ────────────────────────────────────────────────────────────────
 
 class CustomerInput(BaseModel):
-    Gender:           str   = Field(..., example="Male")
-    Senior_Citizen:   str   = Field(..., alias="Senior Citizen",   example="No")
-    Partner:          str   = Field(..., example="Yes")
-    Dependents:       str   = Field(..., example="No")
-    Tenure_Months:    int   = Field(..., alias="Tenure Months",    example=24)
-    Phone_Service:    str   = Field(..., alias="Phone Service",    example="Yes")
-    Multiple_Lines:   str   = Field(..., alias="Multiple Lines",   example="No")
-    Internet_Service: str   = Field(..., alias="Internet Service", example="Fiber optic")
-    Online_Security:  str   = Field(..., alias="Online Security",  example="No")
-    Online_Backup:    str   = Field(..., alias="Online Backup",    example="Yes")
-    Device_Protection:str   = Field(..., alias="Device Protection",example="No")
-    Tech_Support:     str   = Field(..., alias="Tech Support",     example="No")
-    Streaming_TV:     str   = Field(..., alias="Streaming TV",     example="Yes")
-    Streaming_Movies: str   = Field(..., alias="Streaming Movies", example="Yes")
-    Contract:         str   = Field(..., example="Month-to-month")
-    Paperless_Billing:str   = Field(..., alias="Paperless Billing",example="Yes")
-    Payment_Method:   str   = Field(..., alias="Payment Method",   example="Electronic check")
-    Monthly_Charges:  float = Field(..., alias="Monthly Charges",  example=85.5)
-    Total_Charges:    float = Field(..., alias="Total Charges",    example=2000.0)
+    Gender:            str   = Field(..., example="Male")
+    Senior_Citizen:    str   = Field(..., alias="Senior Citizen",    example="No")
+    Partner:           str   = Field(..., example="Yes")
+    Dependents:        str   = Field(..., example="No")
+    Tenure_Months:     int   = Field(..., alias="Tenure Months",     example=24)
+    Phone_Service:     str   = Field(..., alias="Phone Service",     example="Yes")
+    Multiple_Lines:    str   = Field(..., alias="Multiple Lines",    example="No")
+    Internet_Service:  str   = Field(..., alias="Internet Service",  example="Fiber optic")
+    Online_Security:   str   = Field(..., alias="Online Security",   example="No")
+    Online_Backup:     str   = Field(..., alias="Online Backup",     example="Yes")
+    Device_Protection: str   = Field(..., alias="Device Protection", example="No")
+    Tech_Support:      str   = Field(..., alias="Tech Support",      example="No")
+    Streaming_TV:      str   = Field(..., alias="Streaming TV",      example="Yes")
+    Streaming_Movies:  str   = Field(..., alias="Streaming Movies",  example="Yes")
+    Contract:          str   = Field(..., example="Month-to-month")
+    Paperless_Billing: str   = Field(..., alias="Paperless Billing", example="Yes")
+    Payment_Method:    str   = Field(..., alias="Payment Method",    example="Electronic check")
+    Monthly_Charges:   float = Field(..., alias="Monthly Charges",   example=85.5)
+    Total_Charges:     float = Field(..., alias="Total Charges",     example=2000.0)
 
     class Config:
         populate_by_name = True
@@ -95,18 +89,18 @@ class PredictionOut(BaseModel):
     message: str
 
 
-# ---- endpoint'ler ----
+# ── endpoint'ler ─────────────────────────────────────────────────────────
 
 @app.get("/", tags=["Genel"])
 def root():
     if os.path.isdir(FRONTEND_DIR):
         return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
-    return {"service": "Telco Churn API", "docs": "/docs", "ui": "/ui"}
+    return {"service": "Telco Churn API v2", "docs": "/docs"}
 
 
 @app.get("/health", tags=["Genel"])
 def health():
-    if _model is None:
+    if _pipeline is None:
         raise HTTPException(503, detail="Model yüklü değil")
     return {"status": "ok"}
 
@@ -116,20 +110,20 @@ def predict(customer: CustomerInput):
     """
     Müşteri özelliklerini alır, churn tahminini döner.
 
+    Eşik: **0.40** — yüksek recall önceliği.
     `risk_level`: Düşük (<0.30) / Orta (0.30–0.60) / Yüksek (>0.60)
     """
-    if _model is None:
+    if _pipeline is None:
         raise HTTPException(503, detail="Model henüz yüklenmedi")
 
     raw = customer.model_dump(by_alias=True)
 
     try:
-        X = preprocess_single(raw, _encoders, _scaler, _feature_cols)
+        df = preprocess_single(raw)
     except Exception as exc:
         raise HTTPException(422, detail=f"Ön işleme hatası: {exc}")
 
-    prob  = float(_model.predict_proba(X)[0][1])
-    # 0.40 eşiği — churn tespitinde recall daha önemli, 0.5 çok muhafazakar kalıyordu
+    prob  = float(_pipeline.predict_proba(df)[0][1])
     churn = prob >= 0.40
 
     if prob < 0.30:
@@ -155,11 +149,12 @@ def predict(customer: CustomerInput):
 
 @app.get("/model-info", tags=["Model"])
 def model_info():
-    """5 modelin karşılaştırma tablosunu ve seçilen modeli döner."""
-    if _model is None:
+    """Model karşılaştırma tablosunu ve seçilen pipeline'ı döner."""
+    if _pipeline is None:
         raise HTTPException(503, detail="Model yüklü değil")
+    clf_name = type(_pipeline.named_steps["classifier"]).__name__
     return {
-        "selected_model": type(_model).__name__,
+        "selected_model": clf_name,
         "comparison": _comparison or [],
     }
 

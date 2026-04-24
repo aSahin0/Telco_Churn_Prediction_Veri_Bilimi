@@ -6,6 +6,5 @@ __pycache__/
 .gitignore
 models/
 *.md
-Telco_customer_churn.xlsx
 notebooks/
 # frontend dahil edilecek, buraya koyma
