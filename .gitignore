@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.egg-info/
+dist/
+build/
+.DS_Store
+
+# Eğitilmiş model dosyaları — büyük binary, repoya girmiyor
+models/*.pkl
+# .gitkeep kalır
+!models/.gitkeep
+
+# Ham veri — xlsx büyük olabilir
+# data/ klasörünü repoya dahil etmek istersen bu satırı kaldır
+# data/
+
+# Jupyter checkpoint'leri
+.ipynb_checkpoints/
+notebooks/.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+.claude/

@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Churn Tahmin Aracı</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      background: #f0f2f5;
+      color: #333;
+      min-height: 100vh;
+    }
+
+    header {
+      background: linear-gradient(135deg, #1a73e8, #0d47a1);
+      color: #fff;
+      padding: 22px 40px;
+    }
+    header h1 { font-size: 1.5rem; font-weight: 600; }
+    header p  { font-size: 0.85rem; opacity: 0.8; margin-top: 4px; }
+
+    .container {
+      max-width: 900px;
+      margin: 30px auto;
+      padding: 0 16px;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 10px;
+      padding: 28px 32px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+      margin-bottom: 24px;
+    }
+    .card h2 {
+      font-size: 1rem;
+      color: #1a73e8;
+      margin-bottom: 20px;
+      border-bottom: 2px solid #e8f0fe;
+      padding-bottom: 8px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px 24px;
+    }
+    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+
+    .field label {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: #555;
+      margin-bottom: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .field input,
+    .field select {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      background: #fafafa;
+      transition: border 0.2s;
+    }
+    .field input:focus,
+    .field select:focus {
+      outline: none;
+      border-color: #1a73e8;
+      background: #fff;
+    }
+
+    .btn-predict {
+      display: block;
+      width: 100%;
+      padding: 13px;
+      background: #1a73e8;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 8px;
+      transition: background 0.2s;
+    }
+    .btn-predict:hover   { background: #1558b0; }
+    .btn-predict:disabled { background: #aaa; cursor: not-allowed; }
+
+    /* sonuç kutusu */
+    #result { display: none; }
+
+    .result-inner {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .verdict {
+      font-size: 2rem;
+      font-weight: 700;
+      padding: 14px 24px;
+      border-radius: 10px;
+      text-align: center;
+      min-width: 140px;
+    }
+    .verdict.churn    { background: #fce8e6; color: #c62828; }
+    .verdict.no-churn { background: #e6f4ea; color: #2e7d32; }
+
+    .meta { flex: 1; min-width: 200px; }
+    .meta p { font-size: 0.95rem; margin-bottom: 8px; color: #444; }
+    .meta strong { color: #222; }
+
+    .prob-bar-wrap { margin-top: 10px; }
+    .prob-bar-wrap span { font-size: 0.78rem; color: #777; }
+    .prob-bar {
+      height: 10px;
+      border-radius: 5px;
+      background: #e0e0e0;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+    .prob-bar-fill {
+      height: 100%;
+      border-radius: 5px;
+      transition: width 0.6s ease;
+    }
+    .fill-high   { background: #e53935; }
+    .fill-medium { background: #fb8c00; }
+    .fill-low    { background: #43a047; }
+
+    .msg-box {
+      background: #f8f9fa;
+      border-left: 4px solid #1a73e8;
+      padding: 12px 16px;
+      border-radius: 0 6px 6px 0;
+      margin-top: 16px;
+      font-size: 0.9rem;
+      color: #333;
+    }
+
+    .error-box {
+      background: #fce8e6;
+      border: 1px solid #ef9a9a;
+      border-radius: 8px;
+      padding: 14px 18px;
+      color: #b71c1c;
+      font-size: 0.9rem;
+    }
+
+    /* model karşılaştırma tablosu */
+    #comparison { display: none; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th {
+      background: #e8f0fe;
+      color: #1a73e8;
+      padding: 9px 12px;
+      text-align: left;
+      font-weight: 600;
+    }
+    td { padding: 8px 12px; border-bottom: 1px solid #f0f0f0; }
+    tr:hover td { background: #fafafa; }
+    tr.best-row td { font-weight: 600; background: #f0fff4; }
+
+    footer {
+      text-align: center;
+      color: #aaa;
+      font-size: 0.78rem;
+      padding: 24px 0 32px;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Telco Müşteri Kaybı Tahmin Aracı</h1>
+  <p>Müşteri bilgilerini girin, modelin churn tahminini görün.</p>
+</header>
+
+<div class="container">
+
+  <!-- Tahmin Formu -->
+  <div class="card">
+    <h2>Müşteri Bilgileri</h2>
+    <form id="predictForm">
+      <div class="grid">
+
+        <div class="field">
+          <label>Cinsiyet</label>
+          <select name="Gender">
+            <option>Male</option>
+            <option>Female</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>65 Yaş Üstü</label>
+          <select name="Senior Citizen">
+            <option>No</option>
+            <option selected>Yes</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Eş / Partner</label>
+          <select name="Partner">
+            <option selected>No</option>
+            <option>Yes</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Bakmakla Yükümlü</label>
+          <select name="Dependents">
+            <option selected>No</option>
+            <option>Yes</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Hizmet Süresi (ay)</label>
+          <input type="number" name="Tenure Months" value="3" min="0" max="72" />
+        </div>
+
+        <div class="field">
+          <label>Telefon Servisi</label>
+          <select name="Phone Service">
+            <option>Yes</option>
+            <option>No</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Birden Fazla Hat</label>
+          <select name="Multiple Lines">
+            <option>No</option>
+            <option>Yes</option>
+            <option>No phone service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>İnternet Servisi</label>
+          <select name="Internet Service">
+            <option>Fiber optic</option>
+            <option>DSL</option>
+            <option>No</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Online Güvenlik</label>
+          <select name="Online Security">
+            <option selected>No</option>
+            <option>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Online Yedekleme</label>
+          <select name="Online Backup">
+            <option selected>No</option>
+            <option>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Cihaz Koruma</label>
+          <select name="Device Protection">
+            <option selected>No</option>
+            <option>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Teknik Destek</label>
+          <select name="Tech Support">
+            <option selected>No</option>
+            <option>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>TV Yayını</label>
+          <select name="Streaming TV">
+            <option>No</option>
+            <option selected>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Film Yayını</label>
+          <select name="Streaming Movies">
+            <option>No</option>
+            <option selected>Yes</option>
+            <option>No internet service</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Sözleşme Tipi</label>
+          <select name="Contract">
+            <option>Month-to-month</option>
+            <option>One year</option>
+            <option>Two year</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Kağıtsız Fatura</label>
+          <select name="Paperless Billing">
+            <option>Yes</option>
+            <option>No</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Ödeme Yöntemi</label>
+          <select name="Payment Method">
+            <option>Electronic check</option>
+            <option>Mailed check</option>
+            <option>Bank transfer (automatic)</option>
+            <option>Credit card (automatic)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Aylık Ücret ($)</label>
+          <input type="number" name="Monthly Charges" value="92.00" step="0.01" min="0" />
+        </div>
+
+        <div class="field">
+          <label>Toplam Ücret ($)</label>
+          <input type="number" name="Total Charges" value="276.00" step="0.01" min="0" />
+        </div>
+
+      </div><!-- /grid -->
+
+      <br />
+      <button type="submit" class="btn-predict" id="submitBtn">Tahmin Et</button>
+    </form>
+  </div>
+
+  <!-- Sonuç -->
+  <div class="card" id="result">
+    <h2>Tahmin Sonucu</h2>
+    <div id="resultContent"></div>
+  </div>
+
+  <!-- Model Karşılaştırma -->
+  <div class="card" id="comparison">
+    <h2>Model Karşılaştırması</h2>
+    <p style="font-size:0.83rem; color:#777; margin-bottom:14px;">
+      5 model eğitildi, ROC-AUC'a göre en iyi seçildi.
+    </p>
+    <div id="comparisonTable"></div>
+  </div>
+
+</div><!-- /container -->
+
+<footer>Telco Churn Prediction · Random Forest · %85 doğruluk</footer>
+
+<script>
+  const API = '';  // aynı origin, prefix yok
+
+  // sayfa açılınca model bilgisini çek
+  window.addEventListener('DOMContentLoaded', loadModelInfo);
+
+  async function loadModelInfo() {
+    try {
+      const res = await fetch(API + '/model-info');
+      if (!res.ok) return;
+      const data = await res.json();
+
+      const best = data.selected_model;
+      const rows = data.comparison.map(m => {
+        const isBest = m.Model.replace(/\s/g,'').toLowerCase().includes(
+          best.replace(/Classifier/,'').replace(/\s/g,'').toLowerCase().slice(0,5)
+        );
+        return `
+          <tr class="${isBest ? 'best-row' : ''}">
+            <td>${m.Model} ${isBest ? '✓' : ''}</td>
+            <td>${(m.Accuracy * 100).toFixed(1)}%</td>
+            <td>${(m.Precision * 100).toFixed(1)}%</td>
+            <td>${(m.Recall * 100).toFixed(1)}%</td>
+            <td>${(m.F1 * 100).toFixed(1)}%</td>
+            <td>${m['ROC-AUC'].toFixed(4)}</td>
+          </tr>`;
+      }).join('');
+
+      document.getElementById('comparisonTable').innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th><th>Accuracy</th><th>Precision</th>
+              <th>Recall</th><th>F1</th><th>ROC-AUC</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+
+      document.getElementById('comparison').style.display = 'block';
+    } catch (e) {
+      // sessizce geç, tablo olmadan da çalışır
+    }
+  }
+
+  document.getElementById('predictForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+    btn.textContent = 'Tahmin ediliyor...';
+
+    // form verilerini topla
+    const fd = new FormData(this);
+    const payload = {};
+    for (const [k, v] of fd.entries()) {
+      // sayısal alanlar
+      if (['Tenure Months', 'Monthly Charges', 'Total Charges'].includes(k)) {
+        payload[k] = parseFloat(v);
+      } else {
+        payload[k] = v;
+      }
+    }
+
+    const resultDiv  = document.getElementById('result');
+    const contentDiv = document.getElementById('resultContent');
+
+    try {
+      const res  = await fetch(API + '/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        contentDiv.innerHTML = `<div class="error-box">Hata: ${err.detail || res.statusText}</div>`;
+        resultDiv.style.display = 'block';
+        return;
+      }
+
+      const d = await res.json();
+
+      const pct        = Math.round(d.churn_probability * 100);
+      const fillClass  = pct >= 60 ? 'fill-high' : pct >= 40 ? 'fill-medium' : 'fill-low';
+      const verdictCls = d.churn ? 'churn' : 'no-churn';
+      const verdictTxt = d.churn ? 'CHURN' : 'KALIR';
+
+      contentDiv.innerHTML = `
+        <div class="result-inner">
+          <div class="verdict ${verdictCls}">${verdictTxt}</div>
+          <div class="meta">
+            <p><strong>Churn Olasılığı:</strong> %${pct}</p>
+            <p><strong>Risk Seviyesi:</strong> ${d.risk_level}</p>
+            <div class="prob-bar-wrap">
+              <span>Olasılık göstergesi</span>
+              <div class="prob-bar">
+                <div class="prob-bar-fill ${fillClass}" style="width: ${pct}%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="msg-box">${d.message}</div>
+      `;
+
+      resultDiv.style.display = 'block';
+      resultDiv.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    } catch (err) {
+      contentDiv.innerHTML = `<div class="error-box">API'ye bağlanılamadı. Container çalışıyor mu?<br><code>${err.message}</code></div>`;
+      resultDiv.style.display = 'block';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tahmin Et';
+    }
+  });
+</script>
+</body>
+</html>

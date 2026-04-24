@@ -1,0 +1,38 @@
+# Bu compose dosyası tamamen izole çalışır.
+# Proje adı 'telco-churn' olarak sabitlendi — sayzek veya başka bir
+# docker-compose projesiyle port ya da volume çakışması olmaz.
+
+name: telco-churn
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    container_name: churn-api
+    image: churn-api:latest
+    ports:
+      - "8080:8000"       # host 8080 → container 8000  (8000 başka projede olabilir)
+    volumes:
+      - churn-models:/app/models   # modeller persist olsun
+    environment:
+      - MODELS_DIR=models
+    networks:
+      - churn-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  churn-models:
+    name: telco-churn-models    # sayzek volume'larıyla çakışmaz
+
+networks:
+  churn-net:
+    name: telco-churn-net       # sayzek-net'ten ayrı
+    driver: bridge

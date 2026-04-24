@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+.git
+.gitignore
+models/
+*.md
+Telco_customer_churn.xlsx
+notebooks/
+# frontend dahil edilecek, buraya koyma
